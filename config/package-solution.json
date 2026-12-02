@@ -1,11 +1,11 @@
 {
   "$schema": "https://developer.microsoft.com/json-schemas/spfx-build/package-solution.schema.json",
   "solution": {
-    "name": "madhyamam-mefriend-client-side-solution",
-    "id": "8eccecb8-c9d8-4c1d-add7-e4857d4426d0",
+    "name": "madhyamam-mefriend-test-client-side-solution",
+    "id": "f8b72146-3d95-4a82-9c61-7e2b540da813",
     "version": "1.0.0.2",
     "includeClientSideAssets": true,
-    "skipFeatureDeployment": true,
+    "skipFeatureDeployment": false,
     "isDomainIsolated": false,
     "developer": {
       "name": "",
@@ -16,10 +16,10 @@
     },
     "metadata": {
       "shortDescription": {
-        "default": "MeFriend Applications portal for SharePoint"
+        "default": "MeFriend Test Applications Portal"
       },
       "longDescription": {
-        "default": "MeFriend Applications portal hosting the MeFriend BC Extension and future applications"
+        "default": "MeFriend test environment for BC Extension and Business Performance Tracker applications"
       },
       "screenshotPaths": [],
       "videoUrl": "",
@@ -27,14 +27,14 @@
     },
     "features": [
       {
-        "title": "Madhyamam MeFriend Feature",
-        "description": "The feature that activates elements of the Madhyamam MeFriend solution.",
-        "id": "662528aa-e5db-4211-9b1e-a75c4b9585ad",
+        "title": "Madhyamam MeFriend Test Feature",
+        "description": "Activates the MeFriend test solution.",
+        "id": "a29d4837-6f12-4b85-8e73-c5109ad624bf",
         "version": "1.0.0.0"
       }
     ]
   },
   "paths": {
-    "zippedPackage": "solution/madhyamam-mefriend.sppkg"
+    "zippedPackage": "solution/madhyamam-mefriend-test.sppkg"
   }
 }

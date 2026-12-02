@@ -13,8 +13,7 @@ import formStyles from '../../../../../shared/components/forms/Forms.module.scss
 
 import styles from './ChequeEntryForm.module.scss';
 
-// Keep these public interfaces unchanged: ChequeEntryPage and the existing
-// SharePoint save service use this payload and these option properties.
+// Existing callers remain compatible while new fields are integrated.
 export interface IBranchOption {
   id: string; // Unit Code from global Unit Master
   name: string;
@@ -29,6 +28,9 @@ export interface IChequeBill {
 
 export interface IChequeEntryPayload {
   branchId: string;
+  customerNo?: string;
+  bankAccountNo?: string;
+  description?: string;
   entryDate: string; // YYYY-MM-DD
   chequeNo: string;
   chequeDate: string; // YYYY-MM-DD
@@ -39,6 +41,9 @@ export interface IChequeEntryPayload {
 
 export interface IChequeEntryInitialValues {
   branchId: string;
+  customerNo?: string;
+  bankAccountNo?: string;
+  description?: string;
   entryDate: string;
   chequeNo: string;
   chequeDate: string;
@@ -49,6 +54,13 @@ export interface IChequeEntryInitialValues {
 
 export interface IChequeEntryFormProps {
   branches: IBranchOption[];
+  searchCustomers: (query: string) => Promise<readonly ILookupOption[]>;
+  /** Bound to the selected company by ChequeEntryPage. */
+  lookupBillAmount?: (invoiceNo: string) => Promise<{
+    billNo: string;
+    billAmount: number;
+    balance: number;
+  }>;
   /** Existing SharePoint item for editing; omitted when creating. */
   initialEntry?: IChequeEntryInitialValues;
   editing?: boolean;
@@ -65,9 +77,25 @@ interface IBillRow {
   billAmount: string;
   balance: string;
   amount: string;
+  lookupError?: string;
+  loading?: boolean;
 }
 
-type BillField = 'billNo' | 'billAmount' | 'balance' | 'amount';
+type BillField = 'billNo' | 'amount';
+
+const bankAccountOptions: readonly ILookupOption[] = [
+  { key: '1020', text: '1020-Federal Bank Calicut', value: '1020' },
+  { key: '1021', text: '1021-Federal Bank Kannur', value: '1021' },
+  { key: '1022', text: '1022-Federal Bank Perithalmanna', value: '1022' },
+  { key: '1023', text: '1023-Federal Bank  THRISSUR', value: '1023' },
+  { key: '1024', text: '1024-Federal Bank KOTTAYAM', value: '1024' },
+  { key: '1025', text: '1025-Fedearal Bank TRIVANDRAM', value: '1025' },
+  { key: '1026', text: '1026-Federal Bank KOCHI', value: '1026' },
+  { key: '1027', text: '1027-Federal Bank BANGALORE', value: '1027' },
+  { key: '1028', text: '1028-SBI Vellimadumkunnu', value: '1028' },
+  { key: '1029', text: '1029-Federal Bank Nadakkvu IPT', value: '1029' },
+  { key: '1030', text: '1030-Federal Bank Nadakkvu MDM', value: '1030' },
+];
 
 const createBillRow = (id: number): IBillRow => ({
   id,
@@ -106,6 +134,8 @@ const isValidMoney = (value: string, allowZero: boolean = false): boolean => {
 
 export const ChequeEntryForm: React.FC<IChequeEntryFormProps> = ({
   branches,
+  searchCustomers,
+  lookupBillAmount,
   onSave,
   onSaved,
   onBack,
@@ -123,6 +153,46 @@ export const ChequeEntryForm: React.FC<IChequeEntryFormProps> = ({
   const [chequeDate, setChequeDate] = React.useState<string>(
     initialEntry ? initialEntry.chequeDate.substring(0, 10) : ''
   );
+  const [customerNo, setCustomerNo] = React.useState<string>((initialEntry?.customerNo || '').trim());
+  const [selectedCustomer, setSelectedCustomer] = React.useState<ILookupOption | undefined>(() => {
+    const code = (initialEntry?.customerNo || '').trim();
+    return code ? { key: code, value: code, text: code } : undefined;
+  });
+  const [customerResults, setCustomerResults] = React.useState<readonly ILookupOption[]>([]);
+  const [customerSearching, setCustomerSearching] = React.useState(false);
+  const [customerSearchError, setCustomerSearchError] = React.useState('');
+  const customerRequestId = React.useRef(0);
+  const [customerDropdownVersion, setCustomerDropdownVersion] = React.useState(0);
+  React.useEffect(() => () => { customerRequestId.current += 1; }, []);
+  const customerOptions = React.useMemo<readonly ILookupOption[]>(() => {
+    if (!selectedCustomer || customerResults.some(option => option.value === selectedCustomer.value)) {
+      return customerResults;
+    }
+    return [selectedCustomer, ...customerResults];
+  }, [selectedCustomer, customerResults]);
+  const handleCustomerSearch = React.useCallback((query: string): void => {
+    const requestId = ++customerRequestId.current;
+    setCustomerResults([]);
+    setCustomerSearchError('');
+    setCustomerSearching(false);
+    if (query.trim().length < 3) return;
+    setCustomerSearching(true);
+    void searchCustomers(query.trim()).then(options => {
+      if (customerRequestId.current !== requestId) return;
+      setCustomerResults(options);
+      setSelectedCustomer(previous => previous
+        ? options.find(option => option.value === previous.value) || previous
+        : previous);
+    }).catch(error => {
+      if (customerRequestId.current === requestId) {
+        setCustomerSearchError(getUserFriendlyError(error) || 'Unable to search customers.');
+      }
+    }).then(() => {
+      if (customerRequestId.current === requestId) setCustomerSearching(false);
+    });
+  }, [searchCustomers]);
+  const [bankAccountNo, setBankAccountNo] = React.useState<string>(initialEntry?.bankAccountNo || '');
+  const [description, setDescription] = React.useState<string>(initialEntry?.description ?? 'Bank Receipt Entry');
   const [bank, setBank] = React.useState<string>(initialEntry?.bank || '');
   const [amount, setAmount] = React.useState<string>(
     initialEntry ? String(initialEntry.amount) : ''
@@ -142,6 +212,9 @@ export const ChequeEntryForm: React.FC<IChequeEntryFormProps> = ({
     initialEntry && initialEntry.bills.length > 0
       ? initialEntry.bills.length + 1 : 2
   );
+  const pendingLookups = React.useRef(new Map<number, number>());
+  const lookupSequence = React.useRef(0);
+  React.useEffect(() => () => { pendingLookups.current.clear(); }, []);
   const savingRef = React.useRef<boolean>(false);
   const [saving, setSaving] = React.useState<boolean>(false);
   const [error, setError] = React.useState<string>('');
@@ -173,10 +246,53 @@ export const ChequeEntryForm: React.FC<IChequeEntryFormProps> = ({
   };
 
   const updateBill = (id: number, field: BillField, value: string): void => {
-    setBills(previous => previous.map(bill =>
-      bill.id === id ? { ...bill, [field]: value } : bill
-    ));
+    if (savingRef.current) return;
+    if (field === 'billNo') pendingLookups.current.delete(id);
+    setBills(previous => previous.map(bill => {
+      if (bill.id !== id) return bill;
+      return field === 'billNo'
+        ? { ...bill, billNo: value, billAmount: '', balance: '', amount: '',
+            loading: false, lookupError: undefined }
+        : { ...bill, amount: value };
+    }));
     clearFeedback();
+  };
+
+  const loadBillAmount = async (bill: IBillRow): Promise<void> => {
+    const invoiceNo = bill.billNo.trim();
+    if (savingRef.current || !invoiceNo || pendingLookups.current.has(bill.id)) return;
+    // Preserve saved snapshots in Edit mode until the invoice number is changed.
+    if (bill.billAmount !== '' && bill.balance !== '' && !bill.lookupError) return;
+    if (!lookupBillAmount) {
+      setBills(previous => previous.map(row => row.id === bill.id
+        ? { ...row, lookupError: 'Bill Amount API is not connected.' } : row));
+      return;
+    }
+    const token = ++lookupSequence.current;
+    pendingLookups.current.set(bill.id, token);
+    setBills(previous => previous.map(row => row.id === bill.id
+      ? { ...row, loading: true, lookupError: undefined } : row));
+    try {
+      const result = await lookupBillAmount(invoiceNo);
+      if (result.billNo.trim().toUpperCase() !== invoiceNo.toUpperCase() ||
+          !Number.isFinite(result.billAmount) || !Number.isFinite(result.balance)) {
+        throw new Error('Invalid invoice details received.');
+      }
+      if (pendingLookups.current.get(bill.id) !== token) return;
+      setBills(previous => previous.map(row => row.id === bill.id
+        ? { ...row, billAmount: roundMoney(result.billAmount).toFixed(2),
+            balance: roundMoney(result.balance).toFixed(2), loading: false,
+            lookupError: undefined } : row));
+    } catch (lookupError) {
+      if (pendingLookups.current.get(bill.id) !== token) return;
+      setBills(previous => previous.map(row => row.id === bill.id
+        ? { ...row, billAmount: '', balance: '', amount: '', loading: false,
+            lookupError: getUserFriendlyError(lookupError) || 'Unable to retrieve bill amount.' } : row));
+    } finally {
+      if (pendingLookups.current.get(bill.id) === token) {
+        pendingLookups.current.delete(bill.id);
+      }
+    }
   };
 
   const addBill = (): void => {
@@ -187,6 +303,7 @@ export const ChequeEntryForm: React.FC<IChequeEntryFormProps> = ({
   };
 
   const deleteBill = (id: number): void => {
+    pendingLookups.current.delete(id);
     setBills(previous => previous.length > 1
       ? previous.filter(bill => bill.id !== id)
       : [createBillRow(id)]);
@@ -194,10 +311,20 @@ export const ChequeEntryForm: React.FC<IChequeEntryFormProps> = ({
   };
 
   const resetForm = (): void => {
+    pendingLookups.current.clear();
     setBranchId('');
     setEntryDate(localToday());
     setChequeNo('');
     setChequeDate('');
+    setCustomerNo('');
+    customerRequestId.current += 1;
+    setSelectedCustomer(undefined);
+    setCustomerResults([]);
+    setCustomerSearching(false);
+    setCustomerSearchError('');
+    setCustomerDropdownVersion(previous => previous + 1);
+    setBankAccountNo('');
+    setDescription('Bank Receipt Entry');
     setBank('');
     setAmount('');
     setBills([createBillRow(1)]);
@@ -227,13 +354,34 @@ export const ChequeEntryForm: React.FC<IChequeEntryFormProps> = ({
       fail('Complete Entry Date, Cheque No, Cheque Date and Bank.');
       return;
     }
+    if (!customerNo.trim() || selectedCustomer?.value !== customerNo) {
+      fail('Select a valid customer from the customer list.');
+      return;
+    }
+    if (!bankAccountOptions.some(option => option.value === bankAccountNo)) {
+      fail('Select a valid Bank Account.');
+      return;
+    }
     if (!isValidMoney(amount)) {
       fail('Enter a valid cheque amount greater than zero (maximum 2 decimal places).');
       return;
     }
 
+    if (pendingLookups.current.size > 0 || bills.some(bill => bill.loading)) {
+      fail('Wait for bill amount lookup to finish.');
+      return;
+    }
+
     for (let index = 0; index < bills.length; index++) {
       const bill = bills[index];
+      if (bill.lookupError) {
+        fail(`Bill ${index + 1}: ${bill.lookupError}`);
+        return;
+      }
+      if (bill.billNo.trim() && bill.balance !== '' && numericValue(bill.balance) <= 0) {
+        fail(`Bill ${index + 1}: No positive balance is available for allocation.`);
+        return;
+      }
       if (!bill.billNo.trim() || !isValidMoney(bill.billAmount) ||
           !isValidMoney(bill.balance, true) || !isValidMoney(bill.amount)) {
         fail(`Complete all fields in Bill ${index + 1} with valid amounts.`);
@@ -250,13 +398,16 @@ export const ChequeEntryForm: React.FC<IChequeEntryFormProps> = ({
         return;
       }
     }
-    if (totalAllocated > chequeAmount + 0.001) {
-      fail('Total bill assignment cannot exceed the cheque amount.');
+    if (unallocated !== 0) {
+      fail('The full cheque amount must be allocated to bills. Unallocated amount must be zero.');
       return;
     }
 
     const payload: IChequeEntryPayload = {
       branchId,
+      customerNo: customerNo.trim(),
+      bankAccountNo: bankAccountNo.trim(),
+      description: description.trim(),
       entryDate,
       chequeNo: chequeNo.trim(),
       chequeDate,
@@ -344,6 +495,41 @@ export const ChequeEntryForm: React.FC<IChequeEntryFormProps> = ({
                 }}
               />
             </div>
+            <div>
+              <Dropdown
+                key={customerDropdownVersion}
+                label="Customer"
+                required
+                searchable
+                remoteSearch
+                disabled={saving}
+                value={customerNo}
+                options={customerOptions}
+                placeholder="Search customer"
+                onSearch={handleCustomerSearch}
+                errorMessage={customerSearchError || undefined}
+                onChange={value => {
+                  const option = customerOptions.find(item => item.value === value);
+                  setSelectedCustomer(option);
+                  setCustomerNo(option ? String(option.value) : '');
+                  clearFeedback();
+                }}
+              />
+              <small role="status">{customerSearching ? 'Searching customers...' : 'Enter at least 3 characters to search.'}</small>
+            </div>
+            <Dropdown
+              label="Bank Account"
+              required
+              searchable
+              disabled={saving}
+              value={bankAccountNo}
+              options={bankAccountOptions}
+              placeholder="Select bank account"
+              onChange={value => {
+                setBankAccountNo(typeof value === 'string' ? value : '');
+                clearFeedback();
+              }}
+            />
             <InputField
               label="Cheque No"
               required
@@ -392,6 +578,15 @@ export const ChequeEntryForm: React.FC<IChequeEntryFormProps> = ({
                 clearFeedback();
               }}
             />
+            <InputField
+              label="Description"
+              value={description}
+              placeholder="Enter description"
+              onChange={value => {
+                setDescription(value);
+                clearFeedback();
+              }}
+            />
           </FormSection>
 
           <FormSection title="Bill Assign">
@@ -401,7 +596,7 @@ export const ChequeEntryForm: React.FC<IChequeEntryFormProps> = ({
               <div className={styles.billSummary}>
                 <span>Cheque: <strong>₹{formatMoney(chequeAmount)}</strong></span>
                 <span>Allocated: <strong>₹{formatMoney(totalAllocated)}</strong></span>
-                <span>Remaining: <strong className={unallocated < 0 ? styles.negative : ''}>₹{formatMoney(unallocated)}</strong></span>
+                <span>Remaining: <strong className={unallocated !== 0 ? styles.negative : ''}>₹{formatMoney(unallocated)}</strong></span>
               </div>
 
               <div className={styles.tableScroll}>
@@ -423,15 +618,25 @@ export const ChequeEntryForm: React.FC<IChequeEntryFormProps> = ({
                             type="text"
                             value={bill.billNo}
                             aria-label={`Bill ${index + 1} number`}
+                            disabled={saving}
                             onChange={event => updateBill(bill.id, 'billNo', event.target.value)}
+                            onBlur={() => { void loadBillAmount(bill); }}
+                            onKeyDown={event => {
+                              if (event.key === 'Enter') {
+                                event.preventDefault();
+                                event.currentTarget.blur();
+                              }
+                            }}
                           />
+                          {bill.loading ? <small role="status">Loading...</small> : null}
+                          {bill.lookupError ? <small role="alert">{bill.lookupError}</small> : null}
                         </td>
                         <td>
                           <input
                             type="number" min="0.01" step="0.01"
                             value={bill.billAmount}
                             aria-label={`Bill ${index + 1} amount`}
-                            onChange={event => updateBill(bill.id, 'billAmount', event.target.value)}
+                            readOnly
                           />
                         </td>
                         <td>
@@ -439,7 +644,7 @@ export const ChequeEntryForm: React.FC<IChequeEntryFormProps> = ({
                             type="number" min="0" step="0.01"
                             value={bill.balance}
                             aria-label={`Bill ${index + 1} balance`}
-                            onChange={event => updateBill(bill.id, 'balance', event.target.value)}
+                            readOnly
                           />
                         </td>
                         <td>
@@ -447,6 +652,8 @@ export const ChequeEntryForm: React.FC<IChequeEntryFormProps> = ({
                             type="number" min="0.01" step="0.01"
                             value={bill.amount}
                             aria-label={`Bill ${index + 1} assigned amount`}
+                            disabled={saving || !!bill.loading || !!bill.lookupError ||
+                              !bill.balance || numericValue(bill.balance) <= 0}
                             onChange={event => updateBill(bill.id, 'amount', event.target.value)}
                           />
                         </td>

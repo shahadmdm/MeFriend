@@ -167,8 +167,31 @@ $muted: #64748b;
   &:focus-visible { outline: 2px solid #b8a4f5; outline-offset: 2px; }
 }
 
-.actionsHeading { text-align: center !important; }
-.actionCell { text-align: center !important; white-space: nowrap; min-width: 76px; }
+// Freeze the Actions column on the right side.
+.actionsHeading,
+.actionCell {
+  position: sticky;
+  right: 0;
+  min-width: 76px;
+  width: 76px;
+  white-space: nowrap;
+  text-align: center !important;
+  box-shadow: -4px 0 8px rgba(20, 33, 61, .08);
+}
+
+.table th.actionsHeading {
+  z-index: 5;
+  background: $accent-soft;
+}
+
+.table td.actionCell {
+  z-index: 4;
+  background: #fff;
+}
+
+.table tbody tr:hover td.actionCell {
+  background: #faf9fd;
+}
 .actionButtons { display: inline-flex; justify-content: center; align-items: center; gap: 6px; }
 .rowAction {
   display: inline-flex;

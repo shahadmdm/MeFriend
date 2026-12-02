@@ -12,7 +12,13 @@ export interface IChequeEntrySharePointServiceOptions {
   listTitle: string;
 }
 
+export type BCPostingStatus = 'Not Posted' | 'Posting' | 'Posted' | 'Failed' | 'Verification Required';
+
 export interface IChequeEntryListItem {
+  refNo: string;
+  bcPostingStatus: BCPostingStatus;
+  bcPostingError: string;
+  bcPostedDate?: string;
   id: number;
   /** SharePoint ETag required for safe, conditional editing. */
   etag?: string;
@@ -22,6 +28,9 @@ export interface IChequeEntryListItem {
   chequeNo: string;
   chequeDate: string;
   bank: string;
+  customerNo: string;
+  bankAccountNo: string;
+  description: string;
   amount: number;
   totalAllocated: number;
   unallocated: number;
@@ -46,11 +55,18 @@ interface ISharePointChequeItem {
   ChequeNo?: string;
   ChequeDate?: string;
   Bank?: string;
+  CustomerNo?: string;
+  BankAccountNo?: string;
+  Description?: string;
   Amount?: number;
   TotalAllocated?: number;
   Unallocated?: number;
   BillCount?: number;
   BillsJson?: string;
+  RefNo?: string;
+  BCPostingStatus?: string;
+  BCPostingError?: string;
+  BCPostedDate?: string;
 }
 
 interface ISharePointChequePage {
@@ -109,6 +125,10 @@ export class ChequeEntrySharePointService {
     }
     return {
       id: Number(item.Id || 0),
+      refNo: item.RefNo || '',
+      bcPostingStatus: ChequeEntrySharePointService.normalizePostingStatus(item.BCPostingStatus),
+      bcPostingError: item.BCPostingError || '',
+      bcPostedDate: item.BCPostedDate || undefined,
       etag: etag || item['@odata.etag'] || item['odata.etag'] ||
         (item.__metadata && item.__metadata.etag) || undefined,
       companyId: item.CompanyId || '',
@@ -117,6 +137,9 @@ export class ChequeEntrySharePointService {
       chequeNo: item.ChequeNo || '',
       chequeDate: item.ChequeDate || '',
       bank: item.Bank || '',
+      customerNo: item.CustomerNo || '',
+      bankAccountNo: item.BankAccountNo || '',
+      description: item.Description || '',
       amount: Number(item.Amount || 0),
       totalAllocated: Number(item.TotalAllocated || 0),
       unallocated: Number(item.Unallocated || 0),
@@ -124,6 +147,19 @@ export class ChequeEntrySharePointService {
       bills,
       billsReadError
     };
+  }
+
+  private static normalizePostingStatus(value?: string): BCPostingStatus {
+    switch (value) {
+      case 'Not Posted':
+      case 'Posting':
+      case 'Posted':
+      case 'Failed':
+      case 'Verification Required':
+        return value;
+      default:
+        return 'Verification Required';
+    }
   }
 
   private getItemsUrl(): string {
@@ -148,8 +184,10 @@ export class ChequeEntrySharePointService {
 
     const select = [
       'Id', 'CompanyId', 'BranchId', 'EntryDate', 'ChequeNo',
-      'ChequeDate', 'Bank', 'Amount', 'TotalAllocated',
-      'Unallocated', 'BillCount', 'BillsJson'
+      'ChequeDate', 'Bank', 'CustomerNo', 'BankAccountNo', 'Description',
+      'Amount', 'TotalAllocated',
+      'Unallocated', 'BillCount', 'BillsJson',
+      'RefNo', 'BCPostingStatus', 'BCPostingError', 'BCPostedDate'
     ].join(',');
     const escapedCompany = companyId.replace(/'/g, "''");
     // When unit-scoped, include the authorized BranchIds in the OData query.
@@ -229,8 +267,10 @@ export class ChequeEntrySharePointService {
     }
     const select = [
       'Id', 'CompanyId', 'BranchId', 'EntryDate', 'ChequeNo',
-      'ChequeDate', 'Bank', 'Amount', 'TotalAllocated',
-      'Unallocated', 'BillCount', 'BillsJson'
+      'ChequeDate', 'Bank', 'CustomerNo', 'BankAccountNo', 'Description',
+      'Amount', 'TotalAllocated',
+      'Unallocated', 'BillCount', 'BillsJson',
+      'RefNo', 'BCPostingStatus', 'BCPostingError', 'BCPostedDate'
     ].join(',');
     const url = this.getItemsUrl() + '(' + itemId + ')?$select=' + select;
     const response = await this.spHttpClient.get(
@@ -259,6 +299,7 @@ export class ChequeEntrySharePointService {
     Title: string; CompanyId: string; BranchId: string;
     EntryDate: string; ChequeNo: string; ChequeDate: string;
     Bank: string; Amount: number; BillsJson: string;
+    CustomerNo: string; BankAccountNo: string; Description: string;
     TotalAllocated: number; Unallocated: number; BillCount: number;
   } {
     if (!selectedCompanyId || !selectedCompanyId.trim()) {
@@ -270,7 +311,25 @@ export class ChequeEntrySharePointService {
       throw new Error('Cheque details and at least one bill assignment are required.');
     }
 
-    const allocated = Math.round(entry.bills.reduce((sum, bill) => {
+    if ([entry.customerNo, entry.bankAccountNo, entry.description].some(
+      value => (value || '').trim().length > 255
+    )) {
+      throw new Error('Customer, Bank Account and Description must not exceed 255 characters.');
+    }
+
+    // Compare monetary amounts in integer paise to avoid floating-point errors.
+    const toPaise = (value: number): number => {
+      const paise = Math.round(value * 100);
+      if (!Number.isSafeInteger(paise) || Math.abs(value - paise / 100) > 0.00000001) {
+        throw new Error('Amounts must have a maximum of two decimal places.');
+      }
+      return paise;
+    };
+    const chequePaise = toPaise(entry.amount);
+    if (chequePaise <= 0) {
+      throw new Error('Cheque amount must be greater than zero.');
+    }
+    const allocatedPaise = entry.bills.reduce((sum, bill) => {
       if (!bill.billNo || !Number.isFinite(bill.billAmount) || bill.billAmount <= 0 ||
           !Number.isFinite(bill.balance) || bill.balance < 0 ||
           !Number.isFinite(bill.amount) || bill.amount <= 0 ||
@@ -278,12 +337,24 @@ export class ChequeEntrySharePointService {
           bill.balance > bill.billAmount + 0.001) {
         throw new Error('Invalid bill assignment. Verify amounts and balances.');
       }
-      return sum + bill.amount;
-    }, 0) * 100) / 100;
+      const billPaise = toPaise(bill.amount);
+      if (billPaise <= 0) {
+        throw new Error('Assigned amount must be greater than zero.');
+      }
+      const next = sum + billPaise;
+      if (!Number.isSafeInteger(next)) {
+        throw new Error('Total allocated amount is too large.');
+      }
+      return next;
+    }, 0);
 
-    if (allocated > entry.amount + 0.001) {
+    if (allocatedPaise > chequePaise) {
       throw new Error('Total assigned bill amount exceeds the cheque amount.');
     }
+    if (allocatedPaise !== chequePaise) {
+      throw new Error('The full cheque amount must be allocated to bills. Unallocated amount must be zero.');
+    }
+    const allocated = allocatedPaise / 100;
 
     const billsJson = JSON.stringify(entry.bills);
     if (billsJson.length > 60000) {
@@ -298,10 +369,13 @@ export class ChequeEntrySharePointService {
       ChequeNo: entry.chequeNo.trim(),
       ChequeDate: ChequeEntrySharePointService.dateOnly(entry.chequeDate),
       Bank: entry.bank.trim(),
-      Amount: entry.amount,
+      CustomerNo: (entry.customerNo || '').trim(),
+      BankAccountNo: (entry.bankAccountNo || '').trim(),
+      Description: (entry.description || '').trim(),
+      Amount: chequePaise / 100,
       BillsJson: billsJson,
       TotalAllocated: allocated,
-      Unallocated: Math.round((entry.amount - allocated) * 100) / 100,
+      Unallocated: 0,
       BillCount: entry.bills.length
     };
 
@@ -323,7 +397,7 @@ export class ChequeEntrySharePointService {
           Accept: 'application/json;odata=nometadata',
           'Content-Type': 'application/json;odata=nometadata'
         },
-        body: JSON.stringify(body)
+        body: JSON.stringify({ ...body, BCPostingStatus: 'Not Posted' })
       }
     );
 
@@ -350,7 +424,8 @@ export class ChequeEntrySharePointService {
   public async update(
     original: IChequeEntryListItem,
     entry: IChequeEntryPayload,
-    selectedCompanyId: string
+    selectedCompanyId: string,
+    postingReference?: string
   ): Promise<void> {
     if (!Number.isSafeInteger(original.id) || original.id <= 0) {
       throw new Error('Invalid SharePoint cheque entry ID.');
@@ -362,11 +437,23 @@ export class ChequeEntrySharePointService {
     if (!original.etag || original.etag === '*') {
       throw new Error('SharePoint version information is missing. Refresh and reopen the cheque.');
     }
+    if (original.bcPostingStatus === 'Posting') {
+      throw new Error('A BC submission is in progress or unresolved. Verify its result before saving another update.');
+    }
     if (original.billsReadError) {
       throw new Error('Saved bill data cannot be read safely. Edit is blocked.');
     }
 
     const body = ChequeEntrySharePointService.buildBody(entry, selectedCompanyId);
+    // When supplied, claim posting in the same conditional write as the edit.
+    // This prevents another save from changing the payload before submission.
+    const updateBody = postingReference === undefined ? body : {
+      ...body,
+      RefNo: ChequeEntrySharePointService.validateReference(original, postingReference),
+      BCPostingStatus: 'Posting',
+      BCPostingError: '',
+      BCPostedDate: null
+    };
     const url = this.getItemsUrl() + '(' + original.id + ')';
     const response = await this.spHttpClient.post(
       url,
@@ -378,7 +465,7 @@ export class ChequeEntrySharePointService {
           'IF-MATCH': original.etag,
           'X-HTTP-Method': 'MERGE'
         },
-        body: JSON.stringify(body)
+        body: JSON.stringify(updateBody)
       }
     );
     if (!response.ok) {
@@ -390,4 +477,78 @@ export class ChequeEntrySharePointService {
         (responseText || response.statusText).slice(0, 800));
     }
   }
+
+  /** Claim the saved item before sending the financial transaction to BC. */
+  public async beginPosting(
+    item: IChequeEntryListItem,
+    refNo: string
+  ): Promise<void> {
+    const reference = ChequeEntrySharePointService.validateReference(item, refNo);
+    if (item.bcPostingStatus === 'Posting') {
+      throw new Error('A BC submission is already in progress or unresolved.');
+    }
+    await this.mergePostingFields(item, {
+      RefNo: reference,
+      BCPostingStatus: 'Posting',
+      BCPostingError: '',
+      BCPostedDate: null
+    });
+  }
+
+  private static validateReference(item: IChequeEntryListItem, refNo: string): string {
+    const reference = refNo.trim();
+    if (!reference || reference.length > 255) {
+      throw new Error('Invalid BC reference number.');
+    }
+    if (item.refNo && item.refNo !== reference) {
+      throw new Error('The existing BC reference number must be retained.');
+    }
+    return reference;
+  }
+
+  /** Use a freshly loaded item and ETag after the posting claim. */
+  public async finishPosting(
+    item: IChequeEntryListItem,
+    status: 'Posted' | 'Failed' | 'Verification Required',
+    error: string = ''
+  ): Promise<void> {
+    if (item.bcPostingStatus !== 'Posting' || !item.refNo) {
+      throw new Error('No active posting claim exists for this cheque.');
+    }
+    await this.mergePostingFields(item, {
+      BCPostingStatus: status,
+      BCPostingError: status === 'Posted' ? '' : error.slice(0, 2000),
+      BCPostedDate: status === 'Posted' ? new Date().toISOString() : null
+    });
+  }
+
+  private async mergePostingFields(
+    item: IChequeEntryListItem,
+    fields: Record<string, string | null>
+  ): Promise<void> {
+    if (!Number.isSafeInteger(item.id) || item.id <= 0 ||
+        !item.etag || item.etag === '*') {
+      throw new Error('Valid item ID and SharePoint version are required.');
+    }
+    const response = await this.spHttpClient.post(
+      this.getItemsUrl() + '(' + item.id + ')',
+      SPHttpClient.configurations.v1,
+      {
+        headers: {
+          Accept: 'application/json;odata=nometadata',
+          'Content-Type': 'application/json;odata=nometadata',
+          'IF-MATCH': item.etag,
+          'X-HTTP-Method': 'MERGE'
+        },
+        body: JSON.stringify(fields)
+      }
+    );
+    if (!response.ok) {
+      if (response.status === 412) {
+        throw new Error('The cheque was changed by another request. Refresh before proceeding.');
+      }
+      throw new Error('Unable to update BC posting status (HTTP ' + response.status + ').');
+    }
+  }
+
 }

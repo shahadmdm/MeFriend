@@ -34,6 +34,7 @@ import type {
 } from '../../models/common/AppRoute';
 import {
   getBcCompanyLabel,
+  getBcCompanyRequestHeaders,
   type BcCompany
 } from '../../../bc-extension/config/bcCompanies';
 import {
@@ -60,6 +61,8 @@ import {
 import { ApiClient } from '../../../../shared/api/apiClient';
 import { AuthClient } from '../../../../shared/api/authClient';
 import { appConfig } from '../../config/appConfig';
+import { appConfig as bcAppConfig } from '../../../bc-extension/config/appConfig';
+import { ChequeCustomerLookupService } from '../../services/ChequeEntry/ChequeCustomerLookupService';
 import {
   BusinessReportApiService
 } from '../../services/businessReport/businessReportApiService';
@@ -376,6 +379,50 @@ export const App: React.FC<IPortalApplicationProps> = ({
     return new CollectionOnBillsApiService(new ApiClient(authClient));
   }, [aadHttpClientFactory, httpClient]);
 
+  // Cheque Entry Bill Amount API uses the configured BPT backend.
+  const chequeEntryApiClient = React.useMemo(() => {
+    const authClient = new AuthClient({
+      aadHttpClientFactory,
+      httpClient,
+      settings: {
+        ...appConfig.backendApi
+      }
+    });
+
+    return new ApiClient(authClient, {
+      baseUrl: 'https://localhost:7263'
+    });
+  }, [aadHttpClientFactory, httpClient]);
+
+  // Reuse the hosted BC Extension customer API, scoped to the selected company.
+  // Keep a separate service/cache per company; never use the local cheque API.
+  const getChequeCustomerService = React.useMemo(() => {
+    const services = new Map<BcCompany, ChequeCustomerLookupService>();
+
+    return (company: BcCompany): ChequeCustomerLookupService => {
+      const existing = services.get(company);
+      if (existing) return existing;
+
+      const authClient = new AuthClient({
+        aadHttpClientFactory,
+        httpClient,
+        settings: {
+          baseUrl: bcAppConfig.backendApi.baseUrl || bcAppConfig.backendApiBaseUrl,
+          anonymous: bcAppConfig.backendApi.anonymous,
+          useAadHttpClient: bcAppConfig.backendApi.useAadHttpClient,
+          aadResourceUrl: bcAppConfig.backendApi.aadResourceUrl
+        }
+      });
+
+      const apiClient = new ApiClient(authClient, {
+        headerProvider: () => getBcCompanyRequestHeaders(company)
+      });
+      const service = new ChequeCustomerLookupService(apiClient);
+      services.set(company, service);
+      return service;
+    };
+  }, [aadHttpClientFactory, httpClient]);
+
   const targetService = React.useMemo(
     () =>
       new TargetService({
@@ -652,6 +699,8 @@ export const App: React.FC<IPortalApplicationProps> = ({
       }
       return (
         <ChequeEntryPage
+          apiClient={chequeEntryApiClient}
+          customerService={getChequeCustomerService(selectedCompany)}
           spHttpClient={spHttpClient}
           webAbsoluteUrl={sharePointWebAbsoluteUrl}
           selectedCompanyId={selectedCompanyId}

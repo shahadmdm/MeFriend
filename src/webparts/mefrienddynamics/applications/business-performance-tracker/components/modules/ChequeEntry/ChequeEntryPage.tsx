@@ -1,5 +1,10 @@
 import * as React from 'react';
 import { SPHttpClient } from '@microsoft/sp-http';
+import type { ApiClient } from '../../../../../shared/api/apiClient';
+import type { ChequeCustomerLookupService } from '../../../services/ChequeEntry/ChequeCustomerLookupService';
+import type { ILookupOption } from '../../../../../shared/models/ILookupOption';
+import { ChequeEntryPostApiService, type IChequeEntryPostRequest } from '../../../services/ChequeEntry/ChequeEntryPostApiService';
+import { BillAmountApiService } from '../../../services/ChequeEntry/BillAmountApiService';
 import type { UnitService } from '../../../services/units/unitService';
 import type {
   BusinessPerformanceUnitAccessService
@@ -20,6 +25,8 @@ import {
 
 export interface IChequeEntryPageProps {
   spHttpClient: SPHttpClient;
+  apiClient: ApiClient;
+  customerService: ChequeCustomerLookupService;
   webAbsoluteUrl: string;
   selectedCompanyId: string;
   unitService: UnitService;
@@ -32,6 +39,10 @@ export interface IChequeEntryPageProps {
   /** Existing SharePoint list with the documented column internal names. */
   listTitle: string;
 }
+
+// Must match the company hardcoded in the backend ChequeEntry POST URL.
+// Ideal Publications Trust (IPT).
+const chequePostingCompanyId = 'bd36648e-7581-f011-b4ca-7c1e523b2493';
 
 const normalizeBranch = (value: string): string => value.trim().toUpperCase();
 
@@ -64,6 +75,7 @@ const getAllowedBranches = (
 };
 
 export const ChequeEntryPage: React.FC<IChequeEntryPageProps> = props => {
+  const isIptCompany = props.selectedCompanyId.trim().toLowerCase() === chequePostingCompanyId;
   const [unitScope, setUnitScope] = React.useState<IChequeUnitScope>();
   const [loadingBranches, setLoadingBranches] = React.useState(true);
   const [branchError, setBranchError] = React.useState('');
@@ -81,6 +93,7 @@ export const ChequeEntryPage: React.FC<IChequeEntryPageProps> = props => {
     React.useState<IChequeEntryListItem | undefined>();
   const [openingEntry, setOpeningEntry] = React.useState(false);
   const [openError, setOpenError] = React.useState('');
+  const [postingNotice, setPostingNotice] = React.useState('');
   const openRequestId = React.useRef(0);
   const [refreshVersion, setRefreshVersion] = React.useState(0);
   const listRequestId = React.useRef(0);
@@ -167,6 +180,46 @@ export const ChequeEntryPage: React.FC<IChequeEntryPageProps> = props => {
     listTitle: props.listTitle
   }), [props.spHttpClient, props.webAbsoluteUrl, props.listTitle]);
 
+  const postService = React.useMemo(
+    () => new ChequeEntryPostApiService(props.apiClient),
+    [props.apiClient]
+  );
+
+  const billAmountService = React.useMemo(
+    () => new BillAmountApiService(props.apiClient),
+    [props.apiClient]
+  );
+
+  const lookupBillAmount = React.useCallback(async (invoiceNo: string) => {
+    if (!currentUnitScope) {
+      throw new Error('Unable to verify your Cheque Entry unit access.');
+    }
+    return billAmountService.getBillAmount(props.selectedCompanyId, invoiceNo);
+  }, [billAmountService, props.selectedCompanyId, currentUnitScope]);
+
+  // Search only when requested by the form; never preload the customer master.
+  const searchCustomers = React.useCallback(async (query: string): Promise<readonly ILookupOption[]> => {
+    if (!isIptCompany || !currentUnitScope || !((mode === 'create' && props.canCreate) ||
+        (mode === 'edit' && props.canManage))) {
+      throw new Error('Customer lookup is unavailable for this action.');
+    }
+    if (query.trim().length < 3) return [];
+    const result = await props.customerService.searchCustomers(query);
+    const seen = new Set<string>();
+    const options: ILookupOption[] = [];
+    result.forEach(customer => {
+      const number = customer.number.trim();
+      const code = number.toUpperCase();
+      if (!number || seen.has(code)) return;
+      seen.add(code);
+      const name = customer.name.trim();
+      const accountNo = customer.name2.trim();
+      options.push({ key: number, value: number,
+        text: `${name || number} (${number}) — ${accountNo || 'No BC account code'}` });
+    });
+    return options;
+  }, [isIptCompany, currentUnitScope, mode, props.canCreate, props.canManage, props.customerService]);
+
   // Request only assigned branches from SharePoint (not the whole company).
   // Avoid queries entirely while Unit Access is unverified.
   React.useEffect(() => {
@@ -203,6 +256,7 @@ export const ChequeEntryPage: React.FC<IChequeEntryPageProps> = props => {
     setMode('list');
     setSelectedEntry(undefined);
     setOpenError('');
+    setPostingNotice('');
   }, [props.selectedCompanyId]);
 
   const handleSave = React.useCallback(
@@ -224,17 +278,157 @@ export const ChequeEntryPage: React.FC<IChequeEntryPageProps> = props => {
            !freshAllowed.has(normalizeBranch(selectedEntry.branchId)))) {
         throw new Error('You no longer have Unit Access for this cheque branch.');
       }
-      // Do not mix the POST result with a subsequent GET; if a reload fails,
-      // we must not report the successful POST as a failed Save.
-      if (mode === 'edit') {
-        if (!selectedEntry) {
-          throw new Error('Selected cheque is unavailable. Reopen it from the list.');
-        }
-        await service.update(selectedEntry, entry, props.selectedCompanyId);
-      } else {
-        await service.save(entry, props.selectedCompanyId);
+      // The backend POST targets one fixed company; never post another company's data.
+      if (!isIptCompany) {
+        throw new Error('Cheque creation and posting are available only for Ideal Publications Trust (IPT).');
       }
-    }, [service, props.selectedCompanyId, props.canCreate, props.canManage,
+      if (mode === 'edit' && !selectedEntry) {
+        throw new Error('Selected cheque is unavailable. Reopen it from the list.');
+      }
+      if (mode === 'edit' && selectedEntry?.bcPostingStatus === 'Posting') {
+        throw new Error('A BC submission is in progress or unresolved. Verify its result before saving another update.');
+      }
+      const customerNo = (entry.customerNo || '').trim();
+      const bankAccountNo = (entry.bankAccountNo || '').trim();
+      if (!customerNo || !bankAccountNo || !entry.bills.length ||
+          !Number.isFinite(entry.amount) || entry.amount <= 0) {
+        throw new Error('Complete the cheque details before posting.');
+      }
+      const invoiceNumbers = new Set<string>();
+      for (const bill of entry.bills) {
+        const key = bill.billNo.trim().toUpperCase();
+        if (!key || invoiceNumbers.has(key) || !Number.isFinite(bill.amount) || bill.amount <= 0) {
+          throw new Error('Bill assignments must have unique invoice numbers and positive amounts.');
+        }
+        invoiceNumbers.add(key);
+      }
+      // Resolve the actual BC account from name2 before saving. Never use
+      // the customer identifier or a partial search match as the BC account.
+      const customers = await props.customerService.searchCustomers(customerNo);
+      const exactMatches = customers.filter(customer =>
+        customer.number.trim().toUpperCase() === customerNo.toUpperCase());
+      if (exactMatches.length !== 1) {
+        throw new Error('Unable to verify the selected customer number. Reselect the customer before saving.');
+      }
+      const accountNo = (exactMatches[0].name2 || '').trim();
+      if (!/^(15|16)/.test(accountNo)) {
+        throw new Error('The selected customer must have a valid 15 or 16 series account code in name2.');
+      }
+      setPostingNotice('');
+      const makeReference = (id: number): string => {
+        const idText = String(id);
+        return 'BPT-IPT-' + (idText.length < 6 ? ('000000' + idText).slice(-6) : idText);
+      };
+      let itemId: number;
+      let reference: string;
+      const updating = mode === 'edit' && Boolean(selectedEntry);
+      if (mode === 'edit' && selectedEntry) {
+        itemId = selectedEntry.id;
+        reference = selectedEntry.refNo || makeReference(itemId);
+        // Save the edit and claim posting in one ETag-protected write.
+        await service.update(selectedEntry, entry, props.selectedCompanyId, reference);
+      } else {
+        itemId = await service.save(entry, props.selectedCompanyId);
+        reference = makeReference(itemId);
+      }
+
+      // From this point on, SharePoint has saved the entry. Do not throw a
+      // posting failure back into the create form, which could create another item.
+      let claimedItem: IChequeEntryListItem | undefined;
+      let requestStarted = false;
+      let bcConfirmed = false;
+      try {
+        const saved = await service.getEntryForCompany(itemId, props.selectedCompanyId);
+        if (updating) {
+          if (saved.bcPostingStatus !== 'Posting' || saved.refNo !== reference) {
+            throw new Error('Unable to verify the posting claim for this update.');
+          }
+          claimedItem = saved;
+        }
+        const allowed = await getFreshAllowedCodes();
+        if (!allowed.has(normalizeBranch(saved.branchId))) {
+          throw new Error('Unit Access changed before posting.');
+        }
+        if (saved.customerNo.trim().toUpperCase() !== customerNo.toUpperCase()) {
+          throw new Error('Saved customer number changed before posting. Verify the entry.');
+        }
+        const payload: IChequeEntryPostRequest = {
+          journalTemplateName: 'BANK RECE',
+          journalBatchName: 'ADVT-REC',
+          postingDate: saved.entryDate.substring(0, 10),
+          documentType: '',
+          refNo: reference,
+          description: saved.description || 'Bank Receipt Entry',
+          accountType: 'Customer',
+          accountNo: accountNo,
+          amount: saved.amount.toFixed(2),
+          balAccountType: 'Bank Account',
+          balAccountNo: saved.bankAccountNo,
+          chequeNo: saved.chequeNo,
+          chequeDate: saved.chequeDate.substring(0, 10),
+          bankName: saved.bank,
+          voucherDimensions: [
+            { dimensionCode: 'BRANCH', dimensionValueCode: saved.branchId },
+            { dimensionCode: 'DEPARTMENT', dimensionValueCode: 'ADVT' }
+          ],
+          appliesToInvoices: saved.bills.map(bill => ({
+            docNo: bill.billNo,
+            docType: 'Invoice',
+            amountToApply: bill.amount.toFixed(2)
+          }))
+        };
+        if (saved.billsReadError || !saved.bills.length) {
+          throw new Error('Saved bill data cannot be read safely.');
+        }
+        if (!updating) {
+          await service.beginPosting(saved, reference);
+          const current = await service.getEntryForCompany(itemId, props.selectedCompanyId);
+          if (current.bcPostingStatus !== 'Posting' || current.refNo !== reference) {
+            throw new Error('Unable to verify the posting claim.');
+          }
+          claimedItem = current;
+        }
+        if (!claimedItem) {
+          throw new Error('No verified posting claim exists.');
+        }
+        requestStarted = true;
+        const result = await postService.postChequeEntry(payload);
+        // BC returns an OData Edm.String containing a JSON-encoded result.
+        let bcResult: unknown;
+        if (result && typeof result === 'object') {
+          const value = (result as { value?: unknown }).value;
+          if (typeof value === 'string') {
+            try {
+              bcResult = JSON.parse(value);
+            } catch {
+              // Malformed responses must never be treated as confirmed success.
+              bcResult = undefined;
+            }
+          }
+        }
+        bcConfirmed = Boolean(bcResult && typeof bcResult === 'object' &&
+          (bcResult as { status?: unknown }).status === 'success');
+        if (!bcConfirmed) {
+          throw new Error('BC returned an unverified response. Check Business Central before retrying.');
+        }
+        await service.finishPosting(claimedItem, 'Posted');
+        setPostingNotice((updating ? 'Cheque updated' : 'Cheque saved') +
+          ' and posted to BC. Reference: ' + reference);
+      } catch (error) {
+        const message = getUserFriendlyError(error);
+        if (claimedItem && !bcConfirmed) {
+          try {
+            await service.finishPosting(claimedItem,
+              requestStarted ? 'Verification Required' : 'Failed', message);
+          } catch {
+            // Keep the existing Posting claim if the status update fails.
+          }
+        }
+        setPostingNotice('Cheque saved in SharePoint (ID ' + itemId + '). ' +
+          (bcConfirmed ? 'BC reported success but the SharePoint posting status could not be updated. ' :
+            'BC posting is not confirmed. ') + message + ' Do not create another cheque to retry.');
+      }
+    }, [service, postService, isIptCompany, props.customerService, props.selectedCompanyId, props.canCreate, props.canManage,
       branches, currentUnitScope, loadingBranches, branchError, mode,
       selectedEntry, getFreshAllowedCodes]
   );
@@ -249,7 +443,7 @@ export const ChequeEntryPage: React.FC<IChequeEntryPageProps> = props => {
     item: IChequeEntryListItem,
     nextMode: 'view' | 'edit'
   ): Promise<void> => {
-    if (nextMode === 'edit' && !props.canManage) {
+    if (nextMode === 'edit' && (!isIptCompany || !props.canManage)) {
       setOpenError('You do not have permission to edit cheques.');
       return;
     }
@@ -266,7 +460,7 @@ export const ChequeEntryPage: React.FC<IChequeEntryPageProps> = props => {
         throw new Error('You do not have Unit Access to this cheque branch.');
       }
       if (openRequestId.current !== requestId) return;
-      if (nextMode === 'edit' && (current.billsReadError || !current.etag)) {
+      if (nextMode === 'edit' && (current.billsReadError || !current.etag || current.etag === '*')) {
         throw new Error('This cheque cannot be edited because bill data or version information is missing.');
       }
       setSelectedEntry(current);
@@ -278,7 +472,7 @@ export const ChequeEntryPage: React.FC<IChequeEntryPageProps> = props => {
     } finally {
       if (openRequestId.current === requestId) setOpeningEntry(false);
     }
-  }, [service, props.selectedCompanyId, props.canManage, getFreshAllowedCodes]);
+  }, [service, isIptCompany, props.selectedCompanyId, props.canManage, getFreshAllowedCodes]);
 
   if (loadingBranches) {
     return <AppLoader label="Checking Cheque Entry unit access" />;
@@ -289,7 +483,7 @@ export const ChequeEntryPage: React.FC<IChequeEntryPageProps> = props => {
   }
 
   if (mode === 'view' && selectedEntry) {
-    const editable = props.canManage && Boolean(currentUnitScope) &&
+    const editable = isIptCompany && props.canManage && Boolean(currentUnitScope) &&
       !loadingBranches && !branchError &&
       !selectedEntry.billsReadError && Boolean(selectedEntry.etag) &&
       branches.some(branch => branch.id === selectedEntry.branchId);
@@ -304,7 +498,7 @@ export const ChequeEntryPage: React.FC<IChequeEntryPageProps> = props => {
   }
 
   if (mode === 'create' || mode === 'edit') {
-    if ((mode === 'create' && !props.canCreate) || (mode === 'edit' && !props.canManage)) {
+    if (!isIptCompany || (mode === 'create' && !props.canCreate) || (mode === 'edit' && !props.canManage)) {
       return (
         <ErrorState title="Cheque Entry access denied"
           message="You do not have permission to perform this action." />
@@ -324,9 +518,11 @@ export const ChequeEntryPage: React.FC<IChequeEntryPageProps> = props => {
     }
     return (
       <ChequeEntryForm
-        key={mode === 'edit' && selectedEntry ? String(selectedEntry.id) : 'new'}
+        key={`${props.selectedCompanyId}:${mode === 'edit' && selectedEntry ? selectedEntry.id : 'new'}`}
         branches={branches}
         editing={mode === 'edit'}
+        lookupBillAmount={lookupBillAmount}
+        searchCustomers={searchCustomers}
         initialEntry={mode === 'edit' ? selectedEntry : undefined}
         onSave={handleSave}
         onSaved={handleSaved}
@@ -342,14 +538,14 @@ export const ChequeEntryPage: React.FC<IChequeEntryPageProps> = props => {
       loading={loadingEntries || openingEntry}
       error={entryError}
       hasMore={hasMore}
-      canAdd={props.canCreate && Boolean(currentUnitScope) &&
+      canAdd={isIptCompany && props.canCreate && Boolean(currentUnitScope) &&
         !loadingBranches && !branchError && branches.length > 0}
-      canEdit={props.canManage}
-      branchWarning={openError || branchError || (!loadingBranches && branches.length === 0
+      canEdit={isIptCompany && props.canManage}
+      branchWarning={postingNotice || openError || branchError || (!loadingBranches && branches.length === 0
         ? 'Unit Master has no active branches. You can still review saved cheques.'
         : undefined)}
       onAdd={() => {
-        if (!props.canCreate) return;
+        if (!isIptCompany || !props.canCreate) return;
         setSelectedEntry(undefined);
         setMode('create');
       }}

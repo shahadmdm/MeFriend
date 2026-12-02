@@ -133,6 +133,8 @@ export const ChequeEntryList: React.FC<IChequeEntryListProps> = ({
         (!appliedFilters.toDate || date <= appliedFilters.toDate);
       const textMatches = !query || [
         item.chequeNo, item.bank, item.branchId,
+        item.customerNo || '', item.bankAccountNo || '', item.description || '',
+        item.refNo || '', item.bcPostingStatus || '',
         branchNameByCode.get(item.branchId.trim().toUpperCase()) || ''
       ].some(value => value.toLowerCase().indexOf(query) !== -1);
       return branchMatches && datesMatch && textMatches;
@@ -164,12 +166,14 @@ export const ChequeEntryList: React.FC<IChequeEntryListProps> = ({
                 onClick={onRefresh}
                 disabled={loading}
               />
-              <Button
-                label="+ Add Cheque"
-                variant="primary"
-                onClick={onAdd}
-                disabled={!canAdd}
-              />
+              {canAdd ? (
+                <Button
+                  label="+ Add Cheque"
+                  variant="primary"
+                  onClick={onAdd}
+                  disabled={loading}
+                />
+              ) : null}
             </div>
           </div>
 
@@ -177,7 +181,7 @@ export const ChequeEntryList: React.FC<IChequeEntryListProps> = ({
             <InputField
               label="Search"
               value={draftFilters.searchText}
-              placeholder="Cheque number, bank or branch"
+              placeholder="Cheque, customer, bank, branch, reference or status"
               onChange={value => {
                 setDraftFilters(current => ({ ...current, searchText: value }));
               }}
@@ -301,10 +305,15 @@ export const ChequeEntryList: React.FC<IChequeEntryListProps> = ({
                       <th scope="col">Branch</th>
                       <th scope="col">Cheque Date</th>
                       <th scope="col">Bank</th>
+                      <th scope="col">Customer</th>
+                      <th scope="col">Bank Account</th>
                       <th className={styles.numeric} scope="col">Amount</th>
+                      <th scope="col">Description</th>
                       <th className={styles.numeric} scope="col">Allocated</th>
                       <th className={styles.numeric} scope="col">Unallocated</th>
                       <th className={styles.numeric} scope="col">Bills</th>
+                      <th scope="col">Reference No</th>
+                      <th scope="col">BC Posting Status</th>
                       <th className={styles.actionsHeading} scope="col">Actions</th>
                     </tr>
                   </thead>
@@ -324,10 +333,15 @@ export const ChequeEntryList: React.FC<IChequeEntryListProps> = ({
                         <td>{branchName(item.branchId)}</td>
                         <td>{formatDate(item.chequeDate)}</td>
                         <td>{item.bank || '—'}</td>
+                        <td>{item.customerNo || '—'}</td>
+                        <td>{item.bankAccountNo || '—'}</td>
                         <td className={styles.numeric}>{money(item.amount)}</td>
+                        <td>{item.description || '—'}</td>
                         <td className={styles.numeric}>{money(item.totalAllocated)}</td>
                         <td className={styles.numeric}>{money(item.unallocated)}</td>
                         <td className={styles.numeric}>{item.billCount}</td>
+                        <td>{item.refNo || '—'}</td>
+                        <td>{item.bcPostingStatus || 'Verification Required'}</td>
                         <td className={styles.actionCell}>
                           <div className={styles.actionButtons}>
                           <button
@@ -344,11 +358,12 @@ export const ChequeEntryList: React.FC<IChequeEntryListProps> = ({
                               <circle cx="12" cy="12" r="3" />
                             </svg>
                           </button>
+                          {canEdit && !item.billsReadError &&
+                            branches.some(branch =>
+                              branch.id.trim().toUpperCase() === item.branchId.trim().toUpperCase()) ? (
                           <button
                             type="button"
                             className={styles.rowAction}
-                            disabled={!canEdit || item.billsReadError ||
-                              !branches.some(branch => branch.id === item.branchId)}
                             onClick={() => onEdit(item)}
                             aria-label={'Edit cheque ' + item.chequeNo}
                             title="Edit Cheque"
@@ -363,6 +378,7 @@ export const ChequeEntryList: React.FC<IChequeEntryListProps> = ({
                               style={{ display: 'block', width: 16, height: 16, pointerEvents: 'none' }}
                             />
                           </button>
+                          ) : null}
                           </div>
                         </td>
                       </tr>
