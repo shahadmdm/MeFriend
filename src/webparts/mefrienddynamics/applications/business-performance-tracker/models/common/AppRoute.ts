@@ -1,4 +1,3 @@
-
 export type AppRouteKey =
   | 'verticals'
   | 'verticalCreate'
@@ -17,7 +16,8 @@ export type AppRouteKey =
   | 'settings'
   | 'invoices'
   | 'invoiceDetail'
-  | 'chequeEntry';
+  | 'chequeEntry'
+  | 'periodicalStatements';
 
 export interface IAppRouteDefinition {
   key: AppRouteKey;

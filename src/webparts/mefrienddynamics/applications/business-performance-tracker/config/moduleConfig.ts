@@ -1,4 +1,3 @@
-
 import type { IAppRouteDefinition } from '../models/common/AppRoute';
 
 import { verticalsModuleConfig } from './modules/verticalsModuleConfig';
@@ -11,8 +10,11 @@ import { collectionOnBillsModuleConfig } from './modules/collectionOnBillsModule
 // Keep our existing BPT invoice configuration.
 import { invoicesModuleConfig } from '../config/modules/invoicesModuleConfig';
 
-// New Cheque Entry module from EPM-Merge.
+// Cheque Entry module.
 import { chequeEntryModuleConfig } from './modules/chequeEntryModuleConfig';
+
+// Periodical Statements module.
+import { periodicalStatementsModuleConfig } from './modules/periodicalStatementsModuleConfig';
 
 import { unitAccessModuleConfig } from './modules/unitAccessModuleConfig';
 import { modulePermissionsModuleConfig } from './modules/modulePermissionsModuleConfig';
@@ -30,6 +32,12 @@ const bptChequeEntryModuleConfig = {
   order: bptInvoicesModuleConfig.order + 1
 };
 
+// Position Periodical Statements immediately after Cheque Entry.
+const bptPeriodicalStatementsModuleConfig = {
+  ...periodicalStatementsModuleConfig,
+  order: bptChequeEntryModuleConfig.order + 1
+};
+
 // Main sidebar modules only.
 // Settings is accessed through the signed-in user popup.
 export const moduleDefinitions = [
@@ -40,7 +48,8 @@ export const moduleDefinitions = [
   collectionVerticalReportModuleConfig,
   collectionOnBillsModuleConfig,
   bptInvoicesModuleConfig,
-  bptChequeEntryModuleConfig
+  bptChequeEntryModuleConfig,
+  bptPeriodicalStatementsModuleConfig
 ] as const;
 
 export const routeDefinitions: readonly IAppRouteDefinition[] = [
@@ -150,6 +159,13 @@ export const routeDefinitions: readonly IAppRouteDefinition[] = [
     showInNavigation: true
   },
   {
+    key: 'periodicalStatements',
+    path: bptPeriodicalStatementsModuleConfig.route,
+    title: bptPeriodicalStatementsModuleConfig.title,
+    moduleKey: bptPeriodicalStatementsModuleConfig.key,
+    showInNavigation: true
+  },
+  {
     key: 'unitAccess',
     path: unitAccessModuleConfig.route,
     title: unitAccessModuleConfig.title,
@@ -181,6 +197,7 @@ export {
   collectionOnBillsModuleConfig,
   bptInvoicesModuleConfig,
   bptChequeEntryModuleConfig,
+  bptPeriodicalStatementsModuleConfig,
   unitAccessModuleConfig,
   modulePermissionsModuleConfig,
   settingsModuleConfig

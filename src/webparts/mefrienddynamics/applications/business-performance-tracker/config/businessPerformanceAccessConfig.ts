@@ -1,4 +1,3 @@
-
 export const businessPerformancePermissionListTitle =
   'Business Performance App User Permissions';
 
@@ -24,6 +23,7 @@ export const businessPerformancePermissionModuleKeys = [
   'bpt.collectionOnBills',
   'bpt.invoices',
   'bpt.chequeEntry',
+  'bpt.periodicalStatements',
   'bpt.unitAccess'
 ] as const;
 
@@ -43,6 +43,7 @@ export const businessPerformancePermissionModuleLabels:
     'bpt.collectionOnBills': 'Collection on Bills',
     'bpt.invoices': 'Invoices Report',
     'bpt.chequeEntry': 'Cheque Entry',
+    'bpt.periodicalStatements': 'Periodical Statements',
     'bpt.unitAccess': 'Unit Access'
   };
 

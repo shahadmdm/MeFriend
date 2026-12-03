@@ -99,6 +99,8 @@ import {
 import { SettingsPage } from '../modules/settings/SettingsPage';
 import { BptInvoicesRoute } from '../modules/invoices/BptInvoicesRoute';
 import { ChequeEntryPage } from '../modules/ChequeEntry';
+import { PeriodicalStatementsPage } from '../modules/periodicalStatements/PeriodicalStatementsPage';
+import { PeriodicalStatementsApiService } from '../../services/periodicalStatements/periodicalStatementsApiService';
 import {
   resolveRoute,
   buildHashHref
@@ -172,6 +174,10 @@ const routeAccessRequirements:
       moduleKey: 'bpt.invoices',
       action: 'view'
     },
+    periodicalStatements: {
+      moduleKey: 'bpt.periodicalStatements',
+      action: 'view'
+    },
     chequeEntry: {
       moduleKey: 'bpt.chequeEntry',
       action: 'view'
@@ -223,6 +229,9 @@ const getAuthorizedLandingRoute = (
   if (access.canView('bpt.invoices')) {
     return 'invoices';
   }
+  if (access.canView('bpt.periodicalStatements')) {
+    return 'periodicalStatements';
+  }
   if (access.canView('bpt.chequeEntry')) {
     return 'chequeEntry';
   }
@@ -264,6 +273,9 @@ const getAllowedModuleKeys = (
   }
   if (access.canView('bpt.invoices')) {
     allowedModuleKeys.push('invoices');
+  }
+  if (access.canView('bpt.periodicalStatements')) {
+    allowedModuleKeys.push('periodicalStatements');
   }
   if (access.canView('bpt.chequeEntry')) {
     allowedModuleKeys.push('chequeEntry');
@@ -393,6 +405,26 @@ export const App: React.FC<IPortalApplicationProps> = ({
       baseUrl: 'https://localhost:7263'
     });
   }, [aadHttpClientFactory, httpClient]);
+
+  // Periodical Statements uses the local BPT backend API.
+  const periodicalStatementsApiClient = React.useMemo(() => {
+    const authClient = new AuthClient({
+      aadHttpClientFactory,
+      httpClient,
+      settings: {
+        ...appConfig.backendApi
+      }
+    });
+
+    return new ApiClient(authClient, {
+      baseUrl: 'https://localhost:7263'
+    });
+  }, [aadHttpClientFactory, httpClient]);
+
+  const periodicalStatementsApiService = React.useMemo(
+    () => new PeriodicalStatementsApiService(periodicalStatementsApiClient),
+    [periodicalStatementsApiClient]
+  );
 
   // Reuse the hosted BC Extension customer API, scoped to the selected company.
   // Keep a separate service/cache per company; never use the local cheque API.
@@ -683,6 +715,19 @@ export const App: React.FC<IPortalApplicationProps> = ({
           isDetail={route.key === 'invoiceDetail'}
           invoiceNumber={route.key === 'invoiceDetail' ? route.params.id || '' : undefined}
           onNavigate={handleNavigate}
+        />
+      );
+    }
+
+    // Periodical Statements (protected by routeAccessRequirements).
+    if (route.key === 'periodicalStatements') {
+      return (
+        <PeriodicalStatementsPage
+          key={selectedCompanyId}
+          selectedCompanyId={selectedCompanyId}
+          apiService={periodicalStatementsApiService}
+          customerService={getChequeCustomerService(selectedCompany)}
+          loadSalespersons={loadTargetSalespersons}
         />
       );
     }
